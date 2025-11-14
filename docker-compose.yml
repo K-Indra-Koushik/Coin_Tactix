@@ -1,0 +1,157 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database with TimescaleDB
+  postgres:
+    image: timescale/timescaledb:latest-pg14
+    container_name: bitcoin_analyzer_db
+    environment:
+      POSTGRES_DB: bitcoin_analyzer
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: your_password
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+    networks:
+      - bitcoin_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d bitcoin_analyzer"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Redis for caching (optional)
+  redis:
+    image: redis:7-alpine
+    container_name: bitcoin_analyzer_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - bitcoin_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Backend API
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bitcoin_analyzer_backend
+    environment:
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=bitcoin_analyzer
+      - DB_USER=postgres
+      - DB_PASSWORD=your_password
+      - REDIS_URL=redis://redis:6379
+      - FLASK_ENV=production
+      - PYTHONPATH=/app
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./models:/app/models
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - bitcoin_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Frontend React App
+  frontend:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: bitcoin_analyzer_frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+    networks:
+      - bitcoin_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Data Ingestion Service (optional, for scheduled data updates)
+  data_ingestion:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bitcoin_analyzer_ingestion
+    environment:
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=bitcoin_analyzer
+      - DB_USER=postgres
+      - DB_PASSWORD=your_password
+      - PYTHONPATH=/app
+    command: python ingest_data.py
+    volumes:
+      - ./models:/app/models
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - bitcoin_network
+    restart: "no"
+    profiles:
+      - ingestion
+
+  # Model Training Service (optional, for retraining models)
+  model_training:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bitcoin_analyzer_training
+    environment:
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=bitcoin_analyzer
+      - DB_USER=postgres
+      - DB_PASSWORD=your_password
+      - PYTHONPATH=/app
+    command: python -c "from src.model_trainer import ModelTrainer; trainer = ModelTrainer(); trainer.train_hybrid_model()"
+    volumes:
+      - ./models:/app/models
+      - ./logs:/app/logs
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - bitcoin_network
+    restart: "no"
+    profiles:
+      - training
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  bitcoin_network:
+    driver: bridge
