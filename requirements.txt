@@ -1,0 +1,14 @@
+flask
+requests
+pandas
+python-dotenv
+psycopg2-binary
+SQLAlchemy
+ta
+scikit-learn
+tensorflow
+xgboost
+flask-socketio
+numpy
+matplotlib
+seaborn
